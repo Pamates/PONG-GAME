@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Web Pong Game</title>
+<style>
+  :root{
+    --field-w: 800px;
+    --field-h: 500px;
+    --bg: #000;
+    --line: #fff;
+    --padtop: #1e90ff;   /* blue */
+    --padbot: #ff4d4d;   /* red */
+    --ball: #ff9a1c;     /* orange */
+  }
+  body{
+    background: #111;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    height:100vh;
+    margin:0;
+    font-family: "Courier New", Courier, monospace;
+    -webkit-font-smoothing: none;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Game container (fixed rectangle, not fullscreen) */
+  .game-wrap{
+    width: var(--field-w);
+    background: #222; /* frame around canvas */
+    padding: 12px;
+    border-radius: 8px;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.6);
+  }
+
+  canvas{
+    display:block;
+    background: var(--bg);
+    border: 4px solid #000;
+    margin: 0 auto;
+    image-rendering: pixelated; /* make text/crisp look pixel-ish */
+  }
+
+  .overlay{
+    text-align:center;
+    color: #fff;
+    margin-top:8px;
+    user-select:none;
+    font-size:14px;
+  }
+
+  .controls{
+    font-size:13px;
+    color: #ddd;
+    margin-top:6px;
+    display:flex;
+    justify-content:space-between;
+    gap:10px;
+  }
+
+  button {
+    margin-left: 8px;
+    padding:6px 12px;
+    border-radius:6px;
+    border: none;
+    cursor:pointer;
+    font-family: inherit;
+    font-weight:700;
+  }
+
+  #restartBtn{
+    display:none;
+    background:#fff;
+    color:#000;
+  }
+
+  /* small "pixel" score style */
+  .score {
+    font-family: "Courier New", Courier, monospace;
+    font-size:22px;
+    letter-spacing:2px;
+  }
+
+  /* winner message */
+  .winner {
+    margin-top:8px;
+    font-weight:700;
+    font-size:18px;
+  }
+
+  /* Responsive: center on small screens */
+  @media (max-width: 840px){
+    :root{ --field-w: 700px; --field-h: 440px; }
+  }
+
+</style>
+</head>
+<body>
+  <div class="game-wrap">
+    <canvas id="gameCanvas" width="800" height="500"></canvas>
+
+    <div class="overlay">
+      <div id="message">Click canvas to start — Player Top: ← →  |  Player Bottom: A D</div>
+      <div class="controls" style="margin-top:8px;">
+        <div class="score"><span id="scoreTop" style="color:#1e90ff">0</span> — <span id="scoreBot" style="color:#ff4d4d">0</span></div>
+        <div>
+          <button id="restartBtn">Restart</button>
+        </div>
+      </div>
+      <div id="winnerText" class="winner" style="color:#fff"></div>
+    </div>
+  </div>
+
+<script>
+/* -------------------------
+   Web Pong Game (single file)
+   Implements requirements provided by user
+   ------------------------- */
+
+/* Canvas and context */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+/* Field size (fixed rectangle) */
+const FIELD_W = canvas.width;
+const FIELD_H = canvas.height;
+
+/* Visual constants */
+const CENTER_LINE_WIDTH = 4;
+
+/* Paddle class */
+class Paddle {
+  constructor(x, y, w, h, speed, color){
+    this.x = x;
+    this.y = y;
+    this.w = w;
+    this.h = h;
+    this.speed = speed;
+    this.color = color;
+    this.moveLeft = false;
+    this.moveRight = false;
+  }
+  draw(ctx){
+    ctx.fillStyle = this.color;
+    // draw rounded-ish rect
+    ctx.fillRect(this.x, this.y, this.w, this.h);
+  }
+  update(){
+    if(this.moveLeft) this.x -= this.speed;
+    if(this.moveRight) this.x += this.speed;
+    // constrain inside field
+    if(this.x < 0) this.x = 0;
+    if(this.x + this.w > FIELD_W) this.x = FIELD_W - this.w;
+  }
+}
+
+/* Ball class */
+class Ball {
+  constructor(x,y,r,color){
+    this.x = x;
+    this.y = y;
+    this.r = r;
+    this.color = color;
+    this.speed = 5; // constant speed magnitude
+    this.vx = 0;
+    this.vy = 0;
+    this.moving = false;
+  }
+  draw(ctx){
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI*2);
+    ctx.fill();
+  }
+  setVelocityFromDirection(dir){ // dir: 1 => downward, -1 => upward
+    // set straight line initially (no angle)
+    this.vx = 0;
+    this.vy = this.speed * dir;
+    this.moving = true;
+  }
+  stop(){
+    this.vx = 0;
+    this.vy = 0;
+    this.moving = false;
+  }
+  update(){
+    this.x += this.vx;
+    this.y += this.vy;
+    // collide with left/right walls
+    if(this.x - this.r <= 0){
+      this.x = this.r;
+      this.vx = -this.vx;
+    }
+    if(this.x + this.r >= FIELD_W){
+      this.x = FIELD_W - this.r;
+      this.vx = -this.vx;
+    }
+  }
+}
+
+/* Scoreboard */
+class ScoreBoard {
+  constructor(){
+    this.top = 0;
+    this.bottom = 0;
+  }
+  reset(){
+    this.top = 0;
+    this.bottom = 0;
+  }
+}
+
+/* GameManager */
+const GameManager = {
+  isRunning: false, // whether ball updates are happening
+  isStarted: false, // whether initial click-start has occurred
+  serveDirection: 1, // 1 => down (ball goes to bottom), -1 => up
+  maxScore: 10,
+  winner: null,
+  init: function(){
+    // create paddles and ball
+    const paddleW = 120;
+    const paddleH = 14;
+    const padSpeed = 8;
+    // top paddle centered near top
+    paddleTop = new Paddle((FIELD_W - paddleW)/2, 20, paddleW, paddleH, padSpeed, getComputedStyle(document.documentElement).getPropertyValue('--padtop') || '#1e90ff');
+    // bottom paddle centered near bottom
+    paddleBot = new Paddle((FIELD_W - paddleW)/2, FIELD_H - 20 - paddleH, paddleW, paddleH, padSpeed, getComputedStyle(document.documentElement).getPropertyValue('--padbot') || '#ff4d4d');
+
+    ball = new Ball(FIELD_W/2, FIELD_H/2, 9, getComputedStyle(document.documentElement).getPropertyValue('--ball') || '#ff9a1c');
+
+    scoreboard = new ScoreBoard();
+
+    // UI elements
+    this.updateScoreUI();
+    document.getElementById('winnerText').textContent = '';
+    document.getElementById('restartBtn').style.display = 'none';
+
+    // initial serve direction must be down per FR-03.05
+    this.serveDirection = 1;
+    this.isRunning = false;
+    this.isStarted = false;
+    this.winner = null;
+    ball.stop();
+    // place paddles and ball reset positions
+    this.resetPositions();
+    render(); // draw initial frame
+  },
+  resetPositions: function(){
+    // center paddles & ball
+    paddleTop.x = (FIELD_W - paddleTop.w)/2;
+    paddleTop.y = 20;
+    paddleBot.x = (FIELD_W - paddleBot.w)/2;
+    paddleBot.y = FIELD_H - 20 - paddleBot.h;
+    ball.x = FIELD_W/2;
+    ball.y = FIELD_H/2;
+    ball.stop();
+  },
+  startGame: function(){
+    if(this.winner) return; // don't start if already ended
+    if(!this.isStarted){
+      // initial serve always to bottom
+      this.serveDirection = 1; // required by FR-03.05
+      ball.setVelocityFromDirection(this.serveDirection);
+      this.isRunning = true;
+      this.isStarted = true;
+      renderLoop(); // start the animation loop
+      document.getElementById('message').textContent = '';
+    } else {
+      // if paused or restarted mid-run, resume
+      if(!this.isRunning && !this.winner){
+        // serve from center in current serveDirection
+        ball.x = FIELD_W/2;
+        ball.y = FIELD_H/2;
+        ball.setVelocityFromDirection(this.serveDirection);
+        this.isRunning = true;
+        renderLoop();
+        document.getElementById('message').textContent = '';
+      }
+    }
+  },
+  pauseGame: function(){
+    this.isRunning = false;
+  },
+  checkGoal: function(){
+    // if ball hits top edge -> bottom player gets point
+    if(ball.y - ball.r <= 0){
+      // bottom scores
+      scoreboard.bottom += 1;
+      this.postPoint();
+      return true;
+    }
+    // if ball hits bottom edge -> top player gets point
+    if(ball.y + ball.r >= FIELD_H){
+      scoreboard.top += 1;
+      this.postPoint();
+      return true;
+    }
+    return false;
+  },
+  postPoint: function(){
+    // update UI
+    this.updateScoreUI();
+    // check for winner
+    if(scoreboard.top >= this.maxScore){
+      this.declareWinner('Top (Blue)');
+      return;
+    }
+    if(scoreboard.bottom >= this.maxScore){
+      this.declareWinner('Bottom (Red)');
+      return;
+    }
+    // alternate serve direction for next round (FR-03.05)
+    this.serveDirection *= -1;
+    // reset positions and pause until click to serve again
+    this.resetPositions();
+    // show message telling to click to continue
+    document.getElementById('message').textContent = 'Click canvas to serve (next serve goes ' + (this.serveDirection === 1 ? 'down' : 'up') + ')';
+    this.isRunning = false;
+    this.isStarted = true;
+    ball.setVelocityFromDirection(0); // ensure stopped
+    // put ball visually in center
+    ball.x = FIELD_W/2;
+    ball.y = FIELD_H/2;
+    render(); // show frame
+  },
+  updateScoreUI: function(){
+    document.getElementById('scoreTop').textContent = scoreboard.top;
+    document.getElementById('scoreBot').textContent = scoreboard.bottom;
+  },
+  declareWinner: function(playerName){
+    this.winner = playerName;
+    this.isRunning = false;
+    ball.stop();
+    document.getElementById('winnerText').textContent = playerName + ' Win!';
+    document.getElementById('restartBtn').style.display = 'inline-block';
+    document.getElementById('message').textContent = 'Game Over';
+  },
+  restartGame: function(){
+    scoreboard.reset();
+    this.winner = null;
+    this.isRunning = false;
+    this.isStarted = false;
+    this.serveDirection = 1; // reset serve to down per FR-03.05
+    this.resetPositions();
+    this.updateScoreUI();
+    document.getElementById('winnerText').textContent = '';
+    document.getElementById('restartBtn').style.display = 'none';
+    document.getElementById('message').textContent = 'Click canvas to start — Player Top: ← →  |  Player Bottom: A D';
+    render();
+  }
+};
+
+/* global objects (populated at init) */
+let paddleTop, paddleBot, ball, scoreboard;
+
+/* initialize game manager */
+GameManager.init();
+
+/* Key handling for players
+   - Top player: ArrowLeft / ArrowRight
+   - Bottom player: KeyA / KeyD
+*/
+window.addEventListener('keydown', (e)=>{
+  if(e.code === 'ArrowLeft') paddleTop.moveLeft = true;
+  if(e.code === 'ArrowRight') paddleTop.moveRight = true;
+  if(e.code === 'KeyA') paddleBot.moveLeft = true;
+  if(e.code === 'KeyD') paddleBot.moveRight = true;
+});
+window.addEventListener('keyup', (e)=>{
+  if(e.code === 'ArrowLeft') paddleTop.moveLeft = false;
+  if(e.code === 'ArrowRight') paddleTop.moveRight = false;
+  if(e.code === 'KeyA') paddleBot.moveLeft = false;
+  if(e.code === 'KeyD') paddleBot.moveRight = false;
+});
+
+/* Start game on canvas click (FR-05.01) */
+canvas.addEventListener('click', ()=>{
+  // If game ended, do nothing (must press Restart button)
+  if(GameManager.winner) return;
+  // If not started or currently paused after point, start/serve
+  if(!GameManager.isRunning){
+    // Set ball to center then serve in serveDirection
+    ball.x = FIELD_W/2;
+    ball.y = FIELD_H/2;
+    ball.setVelocityFromDirection(GameManager.serveDirection);
+    GameManager.isRunning = true;
+    GameManager.isStarted = true;
+    document.getElementById('message').textContent = '';
+    renderLoop();
+  }
+});
+
+/* Restart button */
+document.getElementById('restartBtn').addEventListener('click', ()=>{
+  GameManager.restartGame();
+});
+
+/* Collision detection between ball and paddle
+   When collide, we change velocity such that the angle depends on hit offset:
+   - hitOffset = (ball.x - paddle.x) / paddle.w   -> 0..1
+   - angle = (hitOffset - 0.5) * maxAngle
+*/
+function checkPaddleCollision(){
+  // top paddle
+  if(ball.vy < 0){ // ball moving upward can hit top paddle
+    if(ball.y - ball.r <= paddleTop.y + paddleTop.h){
+      if(ball.x >= paddleTop.x && ball.x <= paddleTop.x + paddleTop.w){
+        // collides
+        // compute relative hit position
+        const rel = (ball.x - paddleTop.x) / paddleTop.w; // 0..1
+        const maxAngle = Math.PI * 0.45; // ~81 degrees max
+        const angle = (rel - 0.5) * maxAngle;
+        // new velocities: vy should be positive (downwards) after bounce
+        ball.vx = ball.speed * Math.sin(angle);
+        ball.vy = ball.speed * Math.cos(angle) * 1; // positive -> down
+        // push ball just below paddle to avoid double-collision
+        ball.y = paddleTop.y + paddleTop.h + ball.r + 0.1;
+      }
+    }
+  }
+  // bottom paddle
+  if(ball.vy > 0){ // ball moving downward can hit bottom paddle
+    if(ball.y + ball.r >= paddleBot.y){
+      if(ball.x >= paddleBot.x && ball.x <= paddleBot.x + paddleBot.w){
+        const rel = (ball.x - paddleBot.x) / paddleBot.w;
+        const maxAngle = Math.PI * 0.45;
+        const angle = (rel - 0.5) * maxAngle;
+        // vy becomes negative (upwards) after bounce
+        ball.vx = ball.speed * Math.sin(angle);
+        ball.vy = -Math.abs(ball.speed * Math.cos(angle));
+        // push ball just above paddle to avoid double-collision
+        ball.y = paddleBot.y - ball.r - 0.1;
+      }
+    }
+  }
+}
+
+/* Main update loop (game logic) */
+function update(){
+  if(!GameManager.isRunning) return;
+
+  // update paddles
+  paddleTop.update();
+  paddleBot.update();
+
+  // update ball
+  ball.update();
+
+  // check paddle collisions
+  checkPaddleCollision();
+
+  // check scoring
+  if(GameManager.checkGoal()){
+    // scored; GameManager handles pausing, alternating serve, UI update
+    return;
+  }
+}
+
+/* Drawing/rendering */
+function render(){
+  // clear
+  ctx.clearRect(0,0,FIELD_W,FIELD_H);
+
+  // background (black already via CSS, but draw anyway)
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0,0,FIELD_W,FIELD_H);
+
+  // === MODIFIED PART 1: Center line (Horizontal) ===
+  ctx.fillStyle = '#fff';
+  const lineH = CENTER_LINE_WIDTH;
+  const dashW = 12; // width of each dash
+  const gap = 10;
+  let x = 0;
+  while(x < FIELD_W){
+    ctx.fillRect(x, (FIELD_H - lineH)/2, Math.min(dashW, FIELD_W - x), lineH);
+    x += dashW + gap;
+  }
+
+  // draw paddles
+  paddleTop.draw(ctx);
+  paddleBot.draw(ctx);
+
+  // draw ball
+  ball.draw(ctx);
+
+  // draw scores using pixel-like font (monospace)
+  ctx.font = '28px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  // top score (left)
+  ctx.fillStyle = '#1e90ff';
+  ctx.fillText(String(scoreboard.top).padStart(2,'0'), 12, 8);
+  // bottom score (right)
+  ctx.fillStyle = '#ff4d4d';
+  ctx.textAlign = 'right';
+  ctx.fillText(String(scoreboard.bottom).padStart(2,'0'), FIELD_W - 12, 8);
+
+  // === MODIFIED PART 2: Removed "Click to Start" text from canvas ===
+  // The block of code that drew the text overlay here has been deleted.
+
+  // If game over, show winner
+  if(GameManager.winner){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, FIELD_H/2 - 40, FIELD_W, 90);
+    ctx.fillStyle = '#fff';
+    ctx.font = '24px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(GameManager.winner + ' Win!', FIELD_W/2, FIELD_H/2);
+  }
+}
+
+/* animation loop */
+let rafId = null;
+function renderLoop(){
+  // prevent multiple loops
+  if(rafId) return;
+  function loop(){
+    rafId = requestAnimationFrame(loop);
+    // aim for ~60fps - requestAnimationFrame handles this
+    update();
+    render();
+    // stop loop if game paused or ended
+    if(!GameManager.isRunning || GameManager.winner){
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+  loop();
+}
+
+/* initial single render was called in init() */
+
+/* Utility: ensure ball does not move when velocity is 0 */
+ball && ball.stop && ball.stop();
+
+/* Expose debug-style start for keyboard-only (not necessary) */
+
+/* end of game code */
+</script>
+</body>
+</html>```
